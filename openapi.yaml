@@ -1,0 +1,937 @@
+openapi: 3.0.3
+info:
+  title: Fitness Club Booking API
+  version: 1.0.0
+  description: |
+    API MVP-системы онлайн-записи фитнес-клуба.
+    Пользователь аутентифицируется во внешнем сервисе. Backend принимает JWT,
+    определяет текущего пользователя по claim `sub` и сопоставляет его с
+    `users.external_user_id`.
+
+    ## Заголовки запросов
+    - `Authorization: Bearer <JWT>` — обязателен для endpoint'ов, помеченных значком замка;
+    - `Content-Type: application/json` — обязателен для POST-запросов с JSON-телом;
+    - `Accept: application/json` — необязателен, используется для запроса JSON-ответа;
+    - `X-Request-Id` — необязательный UUID для трассировки запроса;
+    - `Idempotency-Key` — обязательный UUID для всех POST- и PATCH-запросов.
+      Повторный запрос с тем же значением ключа и тем же телом не выполняет
+      операцию повторно: Backend возвращает результат первого вызова с тем же
+      HTTP-кодом.
+
+    ## Заголовки ответов
+    - `Content-Type: application/json` — возвращается для всех ответов с телом;
+    - `X-Request-Id` — UUID запроса, созданный Backend или принятый из запроса.
+servers:
+  - url: https://api.fitness-club.com/api/v1
+    description: Production
+security:
+  - bearerAuth: []
+tags:
+  - name: Services
+    description: Каталог тренировок и услуг
+  - name: Trainers
+    description: Тренеры, свободные слоты и расписание
+  - name: Sessions
+    description: Расписание групповых тренировок
+  - name: Bookings
+    description: Записи текущего пользователя
+
+paths:
+  /services:
+    get:
+      tags: [Services]
+      summary: Получить список услуг
+      description: Возвращает групповые и персональные услуги для экрана «Услуги».
+      operationId: getServices
+      parameters:
+        - $ref: '#/components/parameters/IsGroup'
+        - $ref: '#/components/parameters/SportId'
+      responses:
+        '200':
+          description: Список услуг
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Service'
+        '400':
+          $ref: '#/components/responses/InvalidRequestFormat'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ServicesNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /trainers:
+    get:
+      tags: [Trainers]
+      summary: Получить список тренеров
+      description: Может быть отфильтрован по виду спорта.
+      operationId: getTrainers
+      parameters:
+        - $ref: '#/components/parameters/SportId'
+        - $ref: '#/components/parameters/TrainerGrade'
+      responses:
+        '200':
+          description: Список тренеров
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Trainer'
+        '400':
+          $ref: '#/components/responses/InvalidRequestFormat'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/TrainersNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /trainers/{trainerId}/slots:
+    get:
+      tags: [Trainers]
+      summary: Получить доступные слоты тренера за период
+      description: |
+        Возвращает только активные сеансы, в которых есть свободные места.
+        Для персональной услуги слот не возвращается, если он занят.
+      operationId: getTrainerAvailableSlots
+      parameters:
+        - name: trainerId
+          in: path
+          required: true
+          description: UUID тренера
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IsGroupRequered'
+        - $ref: '#/components/parameters/SportIdRequired'
+        - $ref: '#/components/parameters/DateFromRequired'
+        - name: dateTo
+          in: query
+          required: false
+          description: Конец периода, включительно. Если не передан использовать значение из dateFrom.
+          schema:
+            type: string
+            format: date
+            example: '2026-09-03'
+      responses:
+        '200':
+          description: Свободные слоты
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AvailableSlot'
+        '400':
+          $ref: '#/components/responses/InvalidRequestFormat'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/TrainerSlotsNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /group-sessions:
+    get:
+      tags: [Sessions]
+      summary: Получить расписание групповых тренировок на неделю
+      description: |
+        Возвращает все активные групповые тренировки за указанный период.
+        `dateFrom` включается в выборку. Если `dateTo` не передан, Backend
+        возвращает семь календарных дней: от `dateFrom` до `dateFrom + 6 дней`.
+        Если `dateTo` передан, обе границы периода включаются в выборку.
+        В ответ включается количество свободных мест для каждого сеанса.
+      operationId: getWeeklyGroupSessions
+      parameters:
+        - $ref: '#/components/parameters/DateFromRequired'
+        - $ref: '#/components/parameters/DateTo'
+        - $ref: '#/components/parameters/SportId'
+      responses:
+        '200':
+          description: Недельное расписание групповых тренировок
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GroupSession'
+        '400':
+          $ref: '#/components/responses/InvalidRequestFormat'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/GroupSessionsNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /bookings:
+    get:
+      tags: [Bookings]
+      summary: Получить записи текущего пользователя
+      description: |
+        Возвращает записи пользователя, определённого по Bearer JWT.
+        Параметры `dateFrom` и `dateTo` фильтруют записи по дате начала сеанса;
+        обе границы включаются в выборку.
+      operationId: getCurrentUserBookings
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Фильтр по статусу записи
+          schema:
+            type: string
+            enum: [ACTIVE, RESCHEDULED, COMPLETED, CANCELLED_BY_USER, CANCELLED_BY_ADMIN]
+        - $ref: '#/components/parameters/DateFrom'
+        - $ref: '#/components/parameters/DateTo'
+      responses:
+        '200':
+          description: Список записей текущего пользователя
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Booking'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '400':
+          $ref: '#/components/responses/InvalidRequestFormat'
+        '404':
+          $ref: '#/components/responses/CurrentUserNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    post:
+      tags: [Bookings]
+      summary: Создать новую запись
+      description: |
+        Создаёт активную запись на существующий сеанс. Backend в одной транзакции
+        блокирует строку `sessions`, проверяет наличие свободных мест и отсутствие
+        пересечения с другой активной записью пользователя.
+      operationId: createBooking
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBookingRequest'
+      responses:
+        '201':
+          description: Запись успешно создана
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '400':
+          $ref: '#/components/responses/InvalidRequestFormat'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/CreateBookingNotFound'
+        '409':
+          description: Бизнес-конфликт при создании записи
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                sessionFull:
+                  value:
+                    code: SESSION_FULL
+                    message: На сеансе не осталось свободных мест.
+                    requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                timeOverlap:
+                  value:
+                    code: ACTIVE_BOOKING_TIME_OVERLAP
+                    message: У клиента есть активная запись на сеанс с пересекающимся интервалом.
+                    requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                duplicateBooking:
+                  value:
+                    code: ACTIVE_BOOKING_ALREADY_EXISTS
+                    message: У клиента уже есть активная запись на этот сеанс.
+                    requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                idempotencyKeyReused:
+                  value:
+                    code: IDEMPOTENCY_KEY_REUSED
+                    message: Ключ идемпотентности уже использован для другого запроса.
+                    requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /bookings/{bookingId}:
+    get:
+      tags: [Bookings]
+      summary: Получить детальную информацию о записи
+      operationId: getBookingById
+      parameters:
+        - name: bookingId
+          in: path
+          required: true
+          description: UUID записи
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Детали записи
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookingDetails'
+        '400':
+          $ref: '#/components/responses/InvalidRequestFormat'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/BookingDetailsNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /bookings/{bookingId}/cancel:
+    patch:
+      tags: [Bookings]
+      summary: Отменить собственную запись
+      description: |
+        Изменяет статус записи на `CANCELLED_BY_USER` и уменьшает количество
+        участников сеанса в одной транзакции. Повторная отмена записи со статусом
+        `CANCELLED_BY_USER` возвращает `200 OK` и ту же отменённую запись.
+      operationId: cancelBooking
+      parameters:
+        - name: bookingId
+          in: path
+          required: true
+          description: UUID записи
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Запись отменена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '400':
+          $ref: '#/components/responses/InvalidRequestFormat'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/CancelBookingNotFound'
+        '422':
+          description: Запрошен переход в статус, недопустимый для клиента
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: BOOKING_STATUS_TRANSITION_NOT_ALLOWED
+                message: Запрошен переход в статус, недопустимый для клиента.
+                requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /bookings/{bookingId}/reschedule:
+    post:
+      tags: [Bookings]
+      summary: Перенести персональную тренировку
+      description: |
+        Доступно только для активной записи на персональную услугу. Исходная запись
+        получает статус `RESCHEDULED`, создаётся новая запись `ACTIVE` с полем
+        `rescheduled_from_booking_id`, а счётчики обоих сеансов обновляются в одной транзакции.
+      operationId: rescheduleBooking
+      parameters:
+        - name: bookingId
+          in: path
+          required: true
+          description: UUID записи
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RescheduleBookingRequest'
+      responses:
+        '201':
+          description: Создана новая запись после переноса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        '400':
+          $ref: '#/components/responses/InvalidRequestFormat'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/RescheduleBookingNotFound'
+        '409':
+          description: Перенос невозможен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                sessionFull:
+                  value:
+                    code: SESSION_FULL
+                    message: На сеансе не осталось свободных мест.
+                    requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                timeOverlap:
+                  value:
+                    code: ACTIVE_BOOKING_TIME_OVERLAP
+                    message: У клиента есть активная запись на сеанс с пересекающимся интервалом.
+                    requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                duplicateBooking:
+                  value:
+                    code: ACTIVE_BOOKING_ALREADY_EXISTS
+                    message: У клиента уже есть активная запись на этот сеанс.
+                    requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                idempotencyKeyReused:
+                  value:
+                    code: IDEMPOTENCY_KEY_REUSED
+                    message: Ключ идемпотентности уже использован для другого запроса.
+                    requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        '422':
+          description: Запрос корректен по формату, но перенос недопустим по бизнес-правилам
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                statusTransitionNotAllowed:
+                  value:
+                    code: BOOKING_STATUS_TRANSITION_NOT_ALLOWED
+                    message: Запрошен переход в статус, недопустимый для клиента.
+                    requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                sessionTypeMismatch:
+                  value:
+                    code: RESCHEDULE_SESSION_TYPE_MISMATCH
+                    message: Перенос между сеансами разных типов невозможен.
+                    requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                targetEqualsSource:
+                  value:
+                    code: RESCHEDULE_TARGET_EQUALS_SOURCE
+                    message: Целевой сеанс переноса совпадает с исходным.
+                    requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Access JWT, выданный внешним сервисом аутентификации.
+        Backend проверяет подпись JWT по публичному ключу из JWKS и следующие claims:
+        - `iss` — идентификатор внешнего Auth-сервиса;
+        - `sub` — UUID пользователя во внешнем Auth-сервисе;
+        - `iat` — время выпуска токена;
+        - `exp` — время истечения токена;
+        - `jti` — уникальный идентификатор токена.
+        - `role` — роль пользователя: `CLIENT` или `TRAINER`.
+
+        Значение `sub` сопоставляется с `users.external_user_id`.
+        Роль выдаётся внешним Auth-сервисом и используется Backend при авторизации.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        UUID, сгенерированный клиентом для одной бизнес-операции POST или PATCH.
+        Повторный запрос с тем же ключом и тем же телом не выполняет операцию
+        повторно: Backend возвращает результат первого вызова с тем же HTTP-кодом.
+        Повторное использование ключа с другим телом запроса возвращает 409 Conflict.
+      schema:
+        type: string
+        format: uuid
+        example: 9fbe5adf-b55c-4fe2-ab12-4e9ff4d292b3
+    SportId:
+      name: sportId
+      in: query
+      required: false
+      description: UUID вида спорта
+      schema:
+        type: string
+        format: uuid
+    SportIdRequired:
+      name: sportId
+      in: query
+      required: true
+      description: UUID вида спорта
+      schema:
+        type: string
+        format: uuid
+    TrainerGrade:
+      name: trainerGrade
+      in: query
+      required: false
+      description: Уровень квалификации тренера
+      schema:
+        type: string
+        enum: [TRAINER, MASTER_TRAINER, ELITE_TRAINER]
+        example: MASTER_TRAINER
+    ServiceIdRequired:
+      name: serviceId
+      in: query
+      required: true
+      description: UUID услуги, которую проводит тренер
+      schema:
+        type: string
+        format: uuid
+    IsGroup:
+      name: isGroup
+      in: query
+      required: false
+      description: Фильтр по типу услуги
+      schema:
+        type: boolean
+    IsGroupRequered:
+      name: isGroup
+      in: query
+      required: true
+      description: Фильтр по типу услуги
+      schema:
+        type: boolean
+    TrainerId:
+      name: trainerId
+      in: path
+      required: true
+      description: UUID тренера
+      schema:
+        type: string
+        format: uuid
+    BookingId:
+      name: bookingId
+      in: path
+      required: true
+      description: UUID записи
+      schema:
+        type: string
+        format: uuid
+    Date:
+      name: date
+      in: query
+      required: true
+      description: Дата, на которую запрашиваются слоты
+      schema:
+        type: string
+        format: date
+        example: '2026-08-30'
+    DateTo:
+      name: dateTo
+      in: query
+      required: false
+      description: Конец периода, включительно
+      schema:
+        type: string
+        format: date
+        example: '2026-09-03'
+    DateFrom:
+      name: dateFrom
+      in: query
+      required: false
+      description: Начало периода, включительно
+      schema:
+        type: string
+        format: date
+        example: '2026-08-28'
+    DateFromRequired:
+      name: dateFrom
+      in: query
+      required: true
+      description: Начало периода, включительно
+      schema:
+        type: string
+        format: date
+        example: '2026-08-28'
+  schemas:
+    Sport:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: ffffffff-ffff-ffff-ffff-fffffffffff3
+        name:
+          type: string
+          example: Йога
+    Service:
+      type: object
+      required: [id, sport, isGroup, durationMinutes]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 11111111-1111-1111-1111-111111111114
+        sport:
+          $ref: '#/components/schemas/Sport'
+        isGroup:
+          type: boolean
+          example: true
+        durationMinutes:
+          type: integer
+          enum: [45, 60, 90]
+          example: 60
+    Trainer:
+      type: object
+      required: [id, firstName, lastName, grade, sports]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee2
+        firstName:
+          type: string
+          example: Мария
+        lastName:
+          type: string
+          example: Кузнецова
+        fullName:
+          type: string
+          readOnly: true
+          example: Мария Кузнецова
+        grade:
+          type: string
+          enum: [TRAINER, MASTER_TRAINER, ELITE_TRAINER]
+          example: MASTER_TRAINER
+        sports:
+          type: array
+          items:
+            $ref: '#/components/schemas/Sport'
+    AvailableSlot:
+      type: object
+      required: [sessionId, trainer, startsAt, endsAt, roomNumber, freePlaces, maxParticipants]
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+          example: 22222222-2222-2222-2222-222222222227
+        trainer:
+          $ref: '#/components/schemas/Trainer'
+        startsAt:
+          type: string
+          format: date-time
+          example: '2026-08-30T17:00:00+03:00'
+        endsAt:
+          type: string
+          format: date-time
+          example: '2026-08-30T18:00:00+03:00'
+        roomNumber:
+          type: integer
+          minimum: 1
+          example: 1
+        freePlaces:
+          type: integer
+          minimum: 0
+          example: 1
+        maxParticipants:
+          type: integer
+          minimum: 1
+          example: 1
+    GroupSession:
+      allOf:
+        - $ref: '#/components/schemas/AvailableSlot'
+        - type: object
+          required: [service, totalParticipants]
+          properties:
+            service:
+              $ref: '#/components/schemas/Service'
+            totalParticipants:
+              type: integer
+              minimum: 0
+              example: 14
+    CreateBookingRequest:
+      type: object
+      additionalProperties: false
+      required: [sessionId]
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+          description: UUID выбранного свободного сеанса
+          example: 22222222-2222-2222-2222-222222222227
+    RescheduleBookingRequest:
+      type: object
+      additionalProperties: false
+      required: [newSessionId]
+      properties:
+        newSessionId:
+          type: string
+          format: uuid
+          description: UUID нового свободного персонального сеанса
+          example: 22222222-2222-2222-2222-222222222227
+    Booking:
+      type: object
+      required: [id, status, session]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 33333333-3333-3333-3333-333333333337
+        status:
+          type: string
+          enum: [ACTIVE, RESCHEDULED, COMPLETED, CANCELLED_BY_USER, CANCELLED_BY_ADMIN]
+          example: ACTIVE
+        session:
+          $ref: '#/components/schemas/BookingSession'
+        rescheduledFromBookingId:
+          type: string
+          format: uuid
+          nullable: true
+          example: 33333333-3333-3333-3333-333333333335
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-08-29T10:15:00+03:00'
+        updatedAt:
+          type: string
+          format: date-time
+          example: '2026-08-29T10:15:00+03:00'
+    BookingSession:
+      type: object
+      required: [id, sportName, isGroup, trainerName, roomNumber, startsAt, endsAt, freePlaces, maxParticipants]
+      properties:
+        id:
+          type: string
+          format: uuid
+        sportName:
+          type: string
+          example: Бокс
+        isGroup:
+          type: boolean
+          example: false
+        trainerName:
+          type: string
+          example: Глеб Бабцов
+        roomNumber:
+          type: integer
+          minimum: 1
+          example: 1
+        startsAt:
+          type: string
+          format: date-time
+          example: '2026-08-30T17:00:00+03:00'
+        endsAt:
+          type: string
+          format: date-time
+          example: '2026-08-30T18:00:00+03:00'
+        freePlaces:
+          type: integer
+          minimum: 0
+          example: 1
+        maxParticipants:
+          type: integer
+          minimum: 1
+          example: 1
+    BookingDetails:
+      allOf:
+        - $ref: '#/components/schemas/Booking'
+        - type: object
+          properties:
+            originalBooking:
+              nullable: true
+              allOf:
+                - $ref: '#/components/schemas/Booking'
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, requestId]
+      properties:
+        code:
+          type: string
+          description: Стабильный код ошибки приложения
+          example: BOOKING_TIME_OVERLAP
+        message:
+          type: string
+          example: Выбранное время пересекается с другой тренировкой.
+        requestId:
+          type: string
+          format: uuid
+          description: Идентификатор запроса для поиска связанных записей в логах.
+          example: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+                example: sessionId
+              message:
+                type: string
+                example: Поле обязательно для заполнения.
+
+  responses:
+    InvalidRequestFormat:
+      description: Некорректный формат пути, query-параметров, заголовков или тела запроса
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: INVALID_REQUEST_FORMAT
+            message: Запрос содержит некорректные параметры или тело.
+            requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    Unauthorized:
+      description: JWT отсутствует, истёк или не прошёл проверку подписи
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: UNAUTHORIZED
+            message: Требуется действующий access token.
+            requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    Forbidden:
+      description: Пользователь не является владельцем запрошенной записи
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: BOOKING_ACCESS_DENIED
+            message: Недостаточно прав для выполнения операции.
+            requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    ServicesNotFound:
+      description: Вид спорта из параметра sportId не найден
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: SPORT_ID_NOT_FOUND
+            message: Вид спорта с указанным sportId не найден.
+            requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    TrainersNotFound:
+      description: Вид спорта или уровень тренера из параметров фильтра не найдены
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            sportIdNotFound:
+              value:
+                code: SPORT_ID_NOT_FOUND
+                message: Вид спорта с указанным sportId не найден.
+                requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+            trainerGradeNotFound:
+              value:
+                code: TRAINER_GRADE_NOT_FOUND
+                message: Указанный уровень тренера не найден.
+                requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    TrainerSlotsNotFound:
+      description: Тренер или вид спорта из параметров запроса не найдены
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            trainerIdNotFound:
+              value:
+                code: TRAINER_ID_NOT_FOUND
+                message: Тренер с указанным trainerId не найден.
+                requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+            sportIdNotFound:
+              value:
+                code: SPORT_ID_NOT_FOUND
+                message: Вид спорта с указанным sportId не найден.
+                requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    GroupSessionsNotFound:
+      description: Вид спорта из параметра sportId не найден
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: SPORT_ID_NOT_FOUND
+            message: Вид спорта с указанным sportId не найден.
+            requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    CurrentUserNotFound:
+      description: Пользователь из JWT не найден в системе
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CURRENT_USER_NOT_FOUND
+            message: Профиль текущего пользователя не найден.
+            requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    CreateBookingNotFound:
+      description: Сеанс из тела запроса не найден
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: SESSION_ID_NOT_FOUND
+            message: Сеанс с указанным sessionId не найден.
+            requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    BookingDetailsNotFound:
+      description: Запись из пути запроса не найдена
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: BOOKING_ID_NOT_FOUND
+            message: Запись с указанным bookingId не найдена.
+            requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    CancelBookingNotFound:
+      description: Запись из пути запроса не найдена
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: BOOKING_ID_NOT_FOUND
+            message: Запись с указанным bookingId не найдена.
+            requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    RescheduleBookingNotFound:
+      description: Исходная запись или новый сеанс не найдены
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            bookingIdNotFound:
+              value:
+                code: BOOKING_ID_NOT_FOUND
+                message: Запись с указанным bookingId не найдена.
+                requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+            sessionIdNotFound:
+              value:
+                code: SESSION_ID_NOT_FOUND
+                message: Сеанс с указанным sessionId не найден.
+                requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+    InternalServerError:
+      description: Непредвиденная внутренняя ошибка сервера
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: INTERNAL_SERVER_ERROR
+            message: Внутренняя ошибка сервера.
+            requestId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
